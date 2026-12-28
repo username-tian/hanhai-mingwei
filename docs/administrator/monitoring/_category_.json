@@ -1,0 +1,11 @@
+{
+  "label": "Monitoring",
+  "position": 3,
+  "link": {
+    "type": "generated-index",
+    "description": "Monitor and trace 瀚海明微 activity."
+  },
+  "customProps": {
+    "categoryIcon": "LucideActivity"
+  }
+}

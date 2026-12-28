@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN" data-kind="slides" data-theme="navy">
+<head><meta charset="utf-8"><title>固定样例：三页</title></head>
+<body>
+
+<!-- Page 1: a clean page. Its three bullets are the text the export tests look for. -->
+<section class="page" data-layout="bullets" data-title="季度工作回顾">
+  <div class="page-body">
+    <h2>季度工作回顾</h2>
+    <div class="rule"></div>
+    <ul class="bullets">
+      <li>完成知识库一期建设</li>
+      <li>接入 12 个业务系统</li>
+      <li>用户满意度达到 96%</li>
+    </ul>
+  </div>
+</section>
+
+<!-- Page 2: deliberate overflow. Thirteen two-line bullets cannot fit on one slide; the page box clips the rest. -->
+<section class="page" data-layout="bullets" data-title="内容过多的一页">
+  <div class="page-body">
+    <h2>内容过多的一页</h2>
+    <div class="rule"></div>
+    <ul class="bullets">
+      <li>第一条要点写得很长，目的是把这一页撑满：知识库一期建设已经完成，覆盖十二个业务系统，累计接入文档三万余份。</li>
+      <li>第二条要点同样很长：检索问答功能上线以后，平均查找一份资料的时间从二十分钟缩短到一分钟以内。</li>
+      <li>第三条要点继续加长：各部门共提交使用反馈四百多条，其中关于回答准确性的意见占三成。</li>
+      <li>第四条要点：扫描件中的复杂表格识别仍然不准确，需要人工复核，这是下一阶段的重点工作之一。</li>
+      <li>第五条要点：移动端预览加载偏慢，已经定位到大图片没有压缩的问题，计划下个版本修复。</li>
+      <li>第六条要点：权限继承规则需要更清楚的帮助文档，用户多次提出疑问，培训时要专门讲解。</li>
+      <li>第七条要点：运营机制是长期价值的关键，需要设立专职的知识管理岗位并纳入部门考核。</li>
+      <li>第八条要点：下一季度在全单位推广，并上线智能体编排能力，让常见办公流程可以自动完成。</li>
+      <li>第九条要点：与统一登录平台的对接已完成联调，按角色控制可见范围的规则开始试运行。</li>
+      <li>第十条要点：文档解析服务新增了三种表格还原策略，复杂表头的还原率从七成提高到九成。</li>
+      <li>第十一条要点：回答引用出处的准确率继续提升，抽查一千条中有九百七十条可以定位到原文。</li>
+      <li>第十二条要点：知识库的 内容更新频率提高到每日一次，紧急通知可以即时发布到全体用户。</li>
+      <li>第十三条要点：这是最后一条，页面到这里早已放不下了，多出来的内容会被页面边框裁掉。</li>
+    </ul>
+  </div>
+</section>
+
+<!-- Page 3: a deliberate overlapping pair. A sentence put in the big-number slot cannot wrap and runs across the cards beside it. -->
+<section class="page" data-layout="stats" data-title="大数字放错内容">
+  <div class="page-body">
+    <h2>大数字放错内容</h2>
+    <div class="rule"></div>
+    <div class="stats">
+      <div class="stat"><b>本季度累计完成知识库一期建设并接入十二个业务系统</b><span>建设进度</span><small>按计划推进</small></div>
+      <div class="stat"><b>96%</b><span>用户满意度</span><small>抽样 500 份</small></div>
+      <div class="stat"><b>3 万</b><span>接入文档</span><small>累计数量</small></div>
+    </div>
+  </div>
+</section>
+
+</body>
+</html>

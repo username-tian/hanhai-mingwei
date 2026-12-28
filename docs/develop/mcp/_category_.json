@@ -1,0 +1,11 @@
+{
+  "label": "MCP",
+  "position": 2,
+  "link": {
+    "type": "generated-index",
+    "description": "Guides for exposing 瀚海明微 tools through MCP and connecting external MCP servers to 瀚海明微."
+  },
+  "customProps": {
+    "categoryIcon": "SiModelcontextprotocol"
+  }
+}

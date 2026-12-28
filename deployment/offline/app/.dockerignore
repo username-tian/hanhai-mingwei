@@ -1,0 +1,14 @@
+**
+!bin
+!conf
+!nginx
+!resources
+!agent
+!knowledge_compile_templates
+!web-dist
+!entrypoint.sh
+!VERSION
+# Never enter the image, even if a stray copy appears in the context:
+conf/private.pem
+conf/public.pem
+conf/service_conf.yaml

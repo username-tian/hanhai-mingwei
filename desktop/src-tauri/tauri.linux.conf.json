@@ -1,0 +1,15 @@
+{
+  "bundle": {
+    "targets": [
+      "deb",
+      "appimage"
+    ],
+    "resources": [
+      "binaries/hanhai-mingwei-desktop",
+      "resource",
+      "conf",
+      "deepdoc",
+      "deps"
+    ]
+  }
+}

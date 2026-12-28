@@ -1,0 +1,20 @@
+{
+  "name": "hanhai-mingwei",
+  "interface": {
+    "displayName": "瀚海明微"
+  },
+  "plugins": [
+    {
+      "name": "hanhai-mingwei",
+      "source": {
+        "source": "local",
+        "path": "./plugins/hanhai-mingwei"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

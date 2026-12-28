@@ -1,0 +1,626 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	_ "net/http/pprof"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/alecthomas/kingpin/v2"
+	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
+
+	"hanhai-mingwei/internal/common"
+	"hanhai-mingwei/internal/dao"
+	"hanhai-mingwei/internal/engine"
+	"hanhai-mingwei/internal/engine/kvrocks"
+	_ "hanhai-mingwei/internal/ingestion/wire"
+	"hanhai-mingwei/internal/server"
+	"hanhai-mingwei/internal/server/admin"
+	apipkg "hanhai-mingwei/internal/server/api"
+	"hanhai-mingwei/internal/server/bootstrap"
+	chatterpkg "hanhai-mingwei/internal/server/chatter"
+	"hanhai-mingwei/internal/server/config"
+	"hanhai-mingwei/internal/server/deepdoc"
+	deepdocpkg "hanhai-mingwei/internal/server/deepdoc"
+	"hanhai-mingwei/internal/server/desktop"
+	gatewaypkg "hanhai-mingwei/internal/server/gateway"
+	ingestorpkg "hanhai-mingwei/internal/server/ingestor"
+	"hanhai-mingwei/internal/server/local"
+	syncerpkg "hanhai-mingwei/internal/server/syncer"
+	"hanhai-mingwei/internal/service/billing"
+	"hanhai-mingwei/internal/storage"
+)
+
+func isStandaloneDeepDocServer(serverType common.ServerType) bool {
+	return serverType == common.ServerTypeDeepDocCPU || serverType == common.ServerTypeDeepDocGPU || serverType == common.ServerTypeDeepDocAscend
+}
+
+// parseArgsFrom parses argv (argv[0] is the program name, mirroring os.Args)
+// into a bootstrap.ServerArgs using kingpin. An omitted port or log level
+// leaves its field nil so configuration and environment values can take effect.
+func parseArgsFrom(argv []string) (*bootstrap.ServerArgs, error) {
+
+	args := &bootstrap.ServerArgs{}
+	app := kingpin.New("hanhai_mingwei_server", "瀚海明微 server")
+
+	args.ConfigPath = app.Flag("config", "Config path").Short('f').String()
+	args.DataDir = app.Flag("data-dir", "Data directory for the in-process backends (desktop build only)").String()
+	args.UI = app.Flag("ui", "Serve the bundled web UI on a loopback port (desktop build only)").Bool()
+	args.UIReadyFile = app.Flag("ui-ready-file", "Where to publish the UI URL for the window shell (desktop build only)").String()
+	args.DeepdocDevice = app.Flag("deepdoc-device", "DeepDoc inference device").String()
+	args.EnablePProf = app.Flag("profile", "Enable pprof profiling").Bool()
+	var logLevelSet, portSet bool
+	args.LogLevel = app.Flag("log-level", "Log level").IsSetByUser(&logLevelSet).String()
+	args.Port = app.Flag("port", "HTTP port (API by default, admin with --admin, the model gateway with --gateway)").IsSetByUser(&portSet).Int()
+	validateFlags := registerEEFlags(app, args)
+
+	modes := []string{"admin", "api", "ingestor", "syncer", "chatter", "gateway", "migrate"}
+	modeFlags := make([]*bool, len(modes))
+	for i, mode := range modes {
+		modeFlags[i] = app.Flag(mode, fmt.Sprintf("Enable %s mode", mode)).Bool()
+	}
+
+	// kingpin owns --help itself, so registering another "help" flag above would
+	// fail with "duplicate long flag --help". Handle -h/--help and -v/--version
+	// ourselves: keep them out of app.Parse, and return early so no server-only
+	// validation runs. Also return parse errors instead of letting MustParse
+	// os.Exit (which kills the test binary and hides the failing case).
+	help, version := false, false
+	rest := make([]string, 0, len(argv))
+	if len(argv) > 0 {
+		rest = append(rest, argv[0])
+	}
+	for _, arg := range argv[1:] {
+		switch arg {
+		case "-h", "--help":
+			help = true
+		case "-v", "--version":
+			version = true
+		default:
+			rest = append(rest, arg)
+		}
+	}
+	args.HelpFlag = &help
+	args.VersionFlag = &version
+
+	if _, err := app.Parse(rest[1:]); err != nil {
+		return nil, err
+	}
+	if help || version {
+		return args, nil
+	}
+
+	for i, enabled := range modeFlags {
+		if !*enabled {
+			continue
+		}
+		if args.Mode != nil {
+			return nil, fmt.Errorf("only one mode flag may be specified: --%s and --%s", *args.Mode, modes[i])
+		}
+		args.Mode = &modes[i]
+	}
+
+	args.InitSuperUser = args.InitSuperUser || (args.Mode != nil && *args.Mode == "admin")
+	if err := validateFlags(); err != nil {
+		return nil, err
+	}
+
+	if logLevelSet {
+		switch *args.LogLevel {
+		case "debug", "info", "warn", "error":
+		default:
+			return nil, fmt.Errorf("invalid --log-level %s: must be debug, info, warn, or error", *args.LogLevel)
+		}
+	} else {
+		args.LogLevel = nil
+	}
+	if portSet {
+		if *args.Port < config.MinPort || *args.Port > config.MaxPort {
+			return nil, fmt.Errorf("invalid --port %d: must be in [%d, %d]", *args.Port, config.MinPort, config.MaxPort)
+		}
+	} else {
+		args.Port = nil
+	}
+
+	return args, nil
+}
+
+func printHelp(_ *bootstrap.ServerArgs) {
+	fmt.Fprintf(os.Stderr, "Usage: %s [OPTIONS]\n\n", os.Args[0])
+	fmt.Fprintln(os.Stderr, "瀚海明微 Server - runs admin, API, ingestor, syncer and chatter in one process by default.")
+	fmt.Fprintln(os.Stderr, "Default startup runs database migrations and initializes the superuser automatically.")
+	fmt.Fprintln(os.Stderr, "Default ports: admin 9381, API 9380.")
+	fmt.Fprintln(os.Stderr, "The single-process startup runs the model gateway too, on the loopback at 9386. A process")
+	fmt.Fprintln(os.Stderr, "running one service alone reaches the gateway at gateway.url, except --gateway, which is it.")
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, "Select at most one mode:")
+	fmt.Fprintln(os.Stderr, "  --admin            \tRun only the admin server and initialize the superuser")
+	fmt.Fprintln(os.Stderr, "  --api              \tRun only the API server")
+	fmt.Fprintln(os.Stderr, "  --ingestor         \tRun only the ingestion worker")
+	fmt.Fprintln(os.Stderr, "  --syncer           \tRun only the file syncer")
+	fmt.Fprintln(os.Stderr, "  --chatter          \tRun only the chat-channel service")
+	fmt.Fprintln(os.Stderr, "  --gateway          \tRun only the model gateway (needs gateway.token)")
+	fmt.Fprintln(os.Stderr, "  --migrate          \tRun database migrations and exit")
+	fmt.Fprintln(os.Stderr, "Run --migrate before starting individual services.")
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, "  -f, --config string\tPath to configuration file")
+	fmt.Fprintln(os.Stderr, "  --data-dir string  \tData directory for in-process backends (desktop build only)")
+	fmt.Fprintln(os.Stderr, "  --ui               \tServe the bundled web UI on a loopback port (desktop build only)")
+	fmt.Fprintln(os.Stderr, "  --ui-ready-file string\tPublish the UI URL to this file for the window shell")
+	fmt.Fprintln(os.Stderr, "  -v, --version      \tPrint version information and exit")
+	fmt.Fprintln(os.Stderr, "  --log-level string \tLog level: debug, info, warn, error (default: warn)")
+	fmt.Fprintln(os.Stderr, "  --port int         \tHTTP port: API by default, admin with --admin, the model gateway with --gateway (1-65535)")
+	fmt.Fprintln(os.Stderr, "  --profile          \tEnable pprof server")
+	fmt.Fprintln(os.Stderr, "  -h, --help         \tShow this help message and exit")
+	printEEHelp()
+}
+
+func main() {
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
+	defer cancel()
+
+	arguments, err := parseArgsFrom(os.Args)
+	if err != nil {
+		fmt.Printf("Failed to parse arguments: %v\n", err)
+		os.Exit(1)
+	}
+
+	if *arguments.HelpFlag {
+		printHelp(arguments)
+		return
+	}
+
+	if *arguments.VersionFlag {
+		fmt.Printf("瀚海明微 version: %s\n", common.GetHanhaiMingweiVersion())
+		return
+	}
+
+	// What the build tag changes: the desktop build boots its in-process
+	// backends here, before the configuration is read, and stops them on the way
+	// out. The server build starts none, so its stop function does nothing.
+	stopBackends, err := desktop.StartDesktopBackends(ctx, arguments)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to start the desktop backends: %v\n", err)
+		os.Exit(1)
+	}
+	defer stopBackends()
+
+	// --ui (desktop build) serves the bundled frontend once the servers report
+	// ready: the UI proxies to them, so it must not listen before they do. Every
+	// service calls the hook, and startUIServer is idempotent.
+	onReady := arguments.Ready
+	arguments.Ready = func() error {
+		if onReady != nil {
+			if err := onReady(); err != nil {
+				return err
+			}
+		}
+		return desktop.StartUIServer(ctx, arguments)
+	}
+
+	if err = runServer(ctx, cancel, arguments); err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to start 瀚海明微: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.ServerArgs) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	serverType := common.ServerTypeStandalone
+	serverName := "hanhai_mingwei_standalone"
+	if arguments.Mode != nil {
+		serverType = bootstrap.GetServerType(arguments)
+		serverName = bootstrap.TempServerName(serverType, arguments.Name)
+	}
+
+	// Init local variables
+	server.InitLocalVariables()
+
+	// Init logger from arguments
+	logLevel := bootstrap.GetLogLevel(arguments)
+	if common.LogLevelHigherThanInfo(logLevel) {
+		logLevel = "info"
+	}
+	common.InitLogger(logLevel, common.FileOutput{}, serverName)
+	defer common.SyncLog()
+
+	var configPath string
+	if arguments.ConfigPath != nil {
+		configPath = *arguments.ConfigPath
+	}
+
+	// Read config file
+	if err := server.Init(configPath); err != nil {
+		return fmt.Errorf("initialize configuration: %w", err)
+	}
+
+	// Set log level according to config file
+	globalConfig := server.GetConfig()
+	// The desktop build started its own cache, queue and object store; repoint
+	// the parsed configuration at them before anything dials out. A no-op in
+	// the server build.
+	bootstrap.ApplyConfigOverrides(globalConfig)
+	resolvedLogLevel, err := globalConfig.ResolveLogLevel(arguments.LogLevel)
+	if err != nil {
+		return err
+	}
+	globalConfig.SetLogLevel(resolvedLogLevel)
+
+	var port int
+	if arguments.Port != nil {
+		port = *arguments.Port
+	}
+	if serverType == common.ServerTypeStandalone || serverType == common.ServerTypeAPI {
+		if arguments.Port != nil {
+			err = globalConfig.SetAPIServerHTTPPort(port)
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	if serverType == common.ServerTypeStandalone || serverType == common.ServerTypeAdmin {
+		if arguments.Port != nil {
+			err = globalConfig.SetAdminHTTPPort(port)
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	if serverType != common.ServerTypeStandalone {
+		arguments.Name = globalConfig.GetServerName(*arguments.Mode)
+		serverName, err = bootstrap.ResolveServerName(*arguments.Mode, arguments.Name, port)
+		if err != nil {
+			return err
+		}
+		arguments.Name = &serverName
+	}
+	server.SetServerName(serverName)
+	bootstrap.SetLogger(serverName, resolvedLogLevel)
+	if serverType == common.ServerTypeGateway && arguments.Port != nil {
+		if err = globalConfig.SetGatewayPort(*arguments.Port); err != nil {
+			return err
+		}
+	}
+	// Every process reaches the models through the gateway. A process told no
+	// address runs the gateway itself; the others are told an address and the
+	// shared secret that opens it. A process that is the gateway on its own is
+	// given the secret, and makes none up for the processes that use it.
+	if serverType == common.ServerTypeGateway {
+		err = gatewaypkg.OwnGateway()
+	} else {
+		err = gatewaypkg.UseGateway()
+	}
+	if err != nil {
+		return fmt.Errorf("reach the model gateway: %w", err)
+	}
+	onReady := arguments.Ready
+	arguments.Ready = func() error {
+		if err := common.SetLogLevel(resolvedLogLevel); err != nil {
+			return fmt.Errorf("set runtime log level: %w", err)
+		}
+		if onReady != nil {
+			return onReady()
+		}
+		return nil
+	}
+	if globalConfig.GetMode() == "debug" {
+		gin.SetMode(gin.DebugMode)
+	} else {
+		gin.SetMode(gin.ReleaseMode)
+	}
+	local.InitAdminStatus()
+	auditConfig := globalConfig.GetAuditConfig()
+	if err = common.InitAudit(auditConfig.Type, auditConfig.GetFileOutput(), serverName); err != nil {
+		return fmt.Errorf("initialize audit logger: %w", err)
+	}
+	defer common.SyncAudit()
+	if *arguments.EnablePProf {
+		if err = bootstrap.StartPProf(); err != nil {
+			common.Error("pprof server failed", err)
+			return err
+		}
+	}
+	if isStandaloneDeepDocServer(serverType) {
+		return deepdoc.StartServer(ctx, serverName, arguments)
+	}
+
+	common.Info("Starting 瀚海明微", zap.String("server", serverName))
+	// Keep the full configuration dump tied to the operator's chosen verbosity.
+	if !common.LogLevelHigherThanInfo(resolvedLogLevel) {
+		server.PrintAll()
+	}
+	defer func() {
+		if dao.DB == nil {
+			return
+		}
+		db, err := dao.DB.DB()
+		if err != nil {
+			common.Error("Failed to get database for shutdown", err)
+			return
+		}
+		if err := db.Close(); err != nil {
+			common.Error("Failed to close database", err)
+		}
+	}()
+
+	if err = dao.InitDB(ctx, serverType == common.ServerTypeStandalone || serverType == common.ServerTypeMigrate); err != nil {
+		return fmt.Errorf("initialize database: %w", err)
+	}
+	// Migration mode exits before initializing dependencies used only by services.
+	if serverType == common.ServerTypeMigrate {
+		common.Info("Database migrations completed")
+		return nil
+	}
+	if err = checkDatabaseVersion(ctx); err != nil {
+		return err
+	}
+	if err = engine.InitDocEngine(ctx); err != nil {
+		return fmt.Errorf("initialize doc engine: %w", err)
+	}
+	defer func() {
+		if err := engine.Close(); err != nil {
+			common.Error("Failed to close doc engine", err)
+		}
+	}()
+	if err = kvrocks.Init(ctx); err != nil {
+		return fmt.Errorf("initialize Kvrocks: %w", err)
+	}
+	defer kvrocks.Close()
+	if err = storage.Init(ctx); err != nil {
+		return fmt.Errorf("initialize storage: %w", err)
+	}
+	defer storage.CloseStorage()
+	if err = engine.InitMessageQueue(); err != nil {
+		return fmt.Errorf("initialize message queue: %w", err)
+	}
+	if closer, ok := engine.GetMessageQueueEngine().(io.Closer); ok {
+		defer func() {
+			if err := closer.Close(); err != nil {
+				common.Error("Failed to close message queue", err)
+			}
+		}()
+	}
+	if err = server.InitVariables(kvrocks.Get()); err != nil {
+		common.Warn("Failed to initialize server variables from Redis, using defaults", zap.Error(err))
+	}
+
+	needTokenizer := serverType == common.ServerTypeStandalone || serverType == common.ServerTypeAPI || serverType == common.ServerTypeIngestion
+	if needTokenizer {
+		if err = billing.Init(ctx, globalConfig.GetBillingConfig()); err != nil {
+			return fmt.Errorf("initialize billing: %w", err)
+		}
+	}
+	if serverType == common.ServerTypeStandalone || serverType == common.ServerTypeAPI {
+		if err = billing.Start(ctx); err != nil {
+			return fmt.Errorf("start billing: %w", err)
+		}
+	}
+
+	// The audit record. Every process records; the events form one chain.
+	if _, err = bootstrap.StartAudit(); err != nil {
+		return fmt.Errorf("start the audit record: %w", err)
+	}
+	defer bootstrap.StopAudit()
+
+	// The single-process server starts the gateway first among its services,
+	// after the audit record and before the first of them can ask it for a
+	// model; it closes after them all. A process that runs one service alone
+	// runs no gateway: it reaches the one at gateway.url, or has none.
+	if serverType != common.ServerTypeStandalone && serverType != common.ServerTypeGateway &&
+		globalConfig.GetGatewayConfig().Embedded() {
+		common.Warn("This process runs one service alone and was told no model gateway address: a model call from it fails until gateway.url and gateway.token name one",
+			zap.String("service", serverName))
+	}
+
+	if err = server.StartServer(ctx, cancel, serverName, serverType); err != nil {
+		return err
+	}
+	defer func() {
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer shutdownCancel()
+		if err := server.ShutdownServer(shutdownCtx); err != nil {
+			common.Error("Failed to stop server services", err)
+		}
+	}()
+	defer cancel()
+
+	var services *bootstrap.AgentServices
+	if needTokenizer {
+		if err = deepdocpkg.RegisterNativeDeepDoc(arguments); err != nil {
+			return fmt.Errorf("register in-process DeepDoc backend: %w", err)
+		}
+		closeTokenizer, err := bootstrap.InitializeAgentTokenizer()
+		if err != nil {
+			return err
+		}
+		defer closeTokenizer()
+		bootstrap.SetIngestLog(serverName)
+		defer common.SyncIngestLog()
+		services = bootstrap.NewAgentServices()
+	}
+	// Stop and join service work before closing any process-wide resource.
+	defer cancel()
+	switch serverType {
+	case common.ServerTypeStandalone:
+		return standaloneRun(ctx, cancel, arguments, services)
+	case common.ServerTypeAdmin:
+		return admin.Run(ctx, serverType, serverName, arguments)
+	case common.ServerTypeAPI:
+		return apipkg.Run(ctx, serverName, arguments, services)
+	case common.ServerTypeIngestion:
+		return ingestorpkg.Run(ctx, serverType, serverName, cancel, arguments, services)
+	case common.ServerTypeFileSyncer:
+		return syncerpkg.Run(ctx, serverType, serverName, cancel, arguments)
+	case common.ServerTypeChatter:
+		return chatterpkg.Run(ctx, serverType, arguments)
+	case common.ServerTypeGateway:
+		return gatewaypkg.Run(ctx, serverType, serverName, arguments)
+	default:
+		return fmt.Errorf("unsupported server mode %q", *arguments.Mode)
+	}
+}
+
+func standaloneRun(ctx context.Context, cancel context.CancelFunc, arguments *bootstrap.ServerArgs, services *bootstrap.AgentServices) error {
+	runCtx, failCause := context.WithCancelCause(ctx)
+	fail := func(err error) {
+		cancel()
+		failCause(err)
+	}
+	defer fail(nil)
+
+	var wg sync.WaitGroup
+
+	// The gateway listens before the first of the other services can ask it
+	// for a model. A process told the address of a gateway another process
+	// runs starts none.
+	modes := []string{"admin", "api", "ingestor", "syncer", "chatter"}
+	if server.GetConfig().GetGatewayConfig().Embedded() {
+		modes = append([]string{"gateway"}, modes...)
+	}
+	for _, mode := range modes {
+		if runCtx.Err() != nil {
+			break
+		}
+		if err := startStandaloneService(runCtx, fail, cancel, &wg, arguments, services, mode); err != nil {
+			fail(err)
+			break
+		}
+	}
+	if runCtx.Err() == nil && arguments.Ready != nil {
+		if err := arguments.Ready(); err != nil {
+			fail(err)
+		}
+	}
+
+	<-runCtx.Done()
+	wg.Wait()
+
+	cause := context.Cause(runCtx)
+	if errors.Is(cause, context.Canceled) {
+		return nil
+	}
+	return cause
+}
+
+func startStandaloneService(ctx context.Context, fail func(error), cancel context.CancelFunc, wg *sync.WaitGroup, arguments *bootstrap.ServerArgs, services *bootstrap.AgentServices, mode string) error {
+	serviceArgs := *arguments
+	serviceArgs.Mode = &mode
+	serviceArgs.InitSuperUser = mode == "admin"
+
+	globalConfig := server.GetConfig()
+
+	var port int
+	switch mode {
+	case "admin":
+		port = globalConfig.GetAdminServerConfig().HTTPPort
+	case "api":
+		port = globalConfig.GetAPIServerConfig().HTTPPort
+	}
+	name, err := bootstrap.ResolveServerName(mode, globalConfig.GetServerName(mode), port)
+	if err != nil {
+		return err
+	}
+	serviceArgs.Name = &name
+
+	ready := make(chan struct{})
+	serviceArgs.Ready = func() error { close(ready); return nil }
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		var runErr error
+		switch mode {
+		case "admin":
+			runErr = admin.Run(ctx, common.ServerTypeStandalone, "standalone_admin", &serviceArgs)
+		case "api":
+			runErr = apipkg.Run(ctx, "standalone_api", &serviceArgs, services)
+		case "ingestor":
+			runErr = ingestorpkg.Run(ctx, common.ServerTypeStandalone, "standalone_ingestor", cancel, &serviceArgs, services)
+		case "syncer":
+			runErr = syncerpkg.Run(ctx, common.ServerTypeStandalone, "standalone_syncer", cancel, &serviceArgs)
+		case "chatter":
+			runErr = chatterpkg.Run(ctx, common.ServerTypeStandalone, &serviceArgs)
+		case "gateway":
+			runErr = gatewaypkg.Run(ctx, common.ServerTypeStandalone, "standalone_gateway", &serviceArgs)
+		}
+		if runErr != nil {
+			if !(errors.Is(runErr, context.Canceled) && ctx.Err() != nil) {
+				fail(fmt.Errorf("%s: %w", mode, runErr))
+			}
+		} else if ctx.Err() == nil {
+			fail(fmt.Errorf("%s exited unexpectedly", mode))
+		}
+	}()
+
+	timer := time.NewTimer(5 * time.Minute)
+	defer timer.Stop()
+	select {
+	case <-ready:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return fmt.Errorf("%s startup timed out", mode)
+	}
+}
+
+func checkDatabaseVersion(ctx context.Context) error {
+	if common.DevModeEnabled() {
+		common.Warn("Development mode is enabled, skipping the database downgrade check",
+			zap.String("env", common.EnvHanhaiMingweiDevMode))
+		return nil
+	}
+
+	databaseVersion, err := dao.GetDatabaseMigrationVersion(ctx, dao.DB)
+	if err != nil {
+		return fmt.Errorf("read database version marker: %w", err)
+	}
+	if databaseVersion == "" {
+		return nil
+	}
+
+	codeVersion := common.GetHanhaiMingweiVersion()
+	older, comparableVersion := common.IsOlderReleaseThan(codeVersion, databaseVersion)
+	if !comparableVersion {
+		common.Warn("Cannot compare code version with database version, skipping the downgrade check",
+			zap.String("code_version", codeVersion),
+			zap.String("database_version", databaseVersion))
+		return nil
+	}
+	if older {
+		return fmt.Errorf("code version %s is older than database version %s: upgrade this deployment to %s or newer before starting",
+			codeVersion, databaseVersion, databaseVersion)
+	}
+
+	common.Info("Database version check passed",
+		zap.String("code_version", codeVersion),
+		zap.String("database_version", databaseVersion))
+	return nil
+}

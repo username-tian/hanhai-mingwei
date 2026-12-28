@@ -1,0 +1,144 @@
+import {
+  ConfirmDeleteDialog,
+  ConfirmDeleteDialogNode,
+} from '@/components/confirm-delete-dialog';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import {
+  DatasetDropdownGuard,
+  shouldShowDatasetDropdown,
+} from '@/ee/pages/datasets/dataset-dropdown-guard';
+import useDuplicateDataset from '@/ee/pages/datasets/use-duplicate-dataset';
+import { ResourceSharingDialog } from '@/components/sharing';
+import { useDeleteKnowledge } from '@/hooks/use-knowledge-request';
+import { SharingResourceKind } from '@/interfaces/database/sharing';
+import { IDataset } from '@/interfaces/database/dataset';
+import { PenLine, Share2, Trash2 } from 'lucide-react';
+import {
+  MouseEventHandler,
+  PropsWithChildren,
+  useCallback,
+  useState,
+} from 'react';
+import { useTranslation } from 'react-i18next';
+import { useRenameDataset } from './use-rename-dataset';
+
+type IDatasetDropdownProps = {
+  dataset: IDataset;
+  showPrivilegeModal(): void;
+} & Pick<ReturnType<typeof useRenameDataset>, 'showDatasetRenameModal'> & {
+    showDatasetDuplicateModal: ReturnType<
+      typeof useDuplicateDataset
+    >['showModal'];
+  };
+
+export function DatasetDropdown({
+  children,
+  showDatasetRenameModal,
+  dataset,
+  showPrivilegeModal,
+}: PropsWithChildren<IDatasetDropdownProps> &
+  Pick<ReturnType<typeof useRenameDataset>, 'showDatasetRenameModal'> & {
+    dataset: IDataset;
+  }) {
+  const { t } = useTranslation();
+  const { deleteKnowledge } = useDeleteKnowledge();
+  const [sharingOpen, setSharingOpen] = useState(false);
+
+  const handleOpenSharing: MouseEventHandler<HTMLDivElement> = useCallback(
+    (e) => {
+      e.stopPropagation();
+      setSharingOpen(true);
+    },
+    [],
+  );
+
+  const handleShowDatasetRenameModal: MouseEventHandler<HTMLDivElement> =
+    useCallback(
+      (e) => {
+        e.stopPropagation();
+        showDatasetRenameModal(dataset);
+      },
+      [dataset, showDatasetRenameModal],
+    );
+
+  const handleDelete: MouseEventHandler<HTMLDivElement> = useCallback(() => {
+    deleteKnowledge(dataset.id);
+  }, [dataset.id, deleteKnowledge]);
+
+  if (!shouldShowDatasetDropdown(dataset)) {
+    return null;
+  }
+
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <DropdownMenuItem
+            justifyBetween={false}
+            onClick={handleOpenSharing}
+            data-testid="dataset-share"
+          >
+            <Share2 /> {t('sharing.share')}
+          </DropdownMenuItem>
+          <DatasetDropdownGuard
+            dataset={dataset}
+            showPrivilegeModal={showPrivilegeModal}
+            manageItems={
+              <DropdownMenuItem
+                justifyBetween={false}
+                onClick={handleShowDatasetRenameModal}
+              >
+                <PenLine /> {t('common.rename')}
+              </DropdownMenuItem>
+            }
+            deleteItems={
+              <>
+                <DropdownMenuSeparator />
+                <ConfirmDeleteDialog
+                  onOk={handleDelete}
+                  content={{
+                    node: (
+                      <ConfirmDeleteDialogNode
+                        avatar={{ avatar: dataset.avatar, name: dataset.name }}
+                        name={dataset.name}
+                      />
+                    ),
+                  }}
+                  title={t('deleteModal.delDataset')}
+                >
+                  <DropdownMenuItem
+                    justifyBetween={false}
+                    className="text-state-error"
+                    onSelect={(e) => {
+                      e.preventDefault();
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                    }}
+                  >
+                    <Trash2 /> {t('common.delete')}
+                  </DropdownMenuItem>
+                </ConfirmDeleteDialog>
+              </>
+            }
+          />
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {sharingOpen && (
+        <ResourceSharingDialog
+          kind={SharingResourceKind.Dataset}
+          id={dataset.id}
+          open={sharingOpen}
+          onOpenChange={setSharingOpen}
+        />
+      )}
+    </>
+  );
+}

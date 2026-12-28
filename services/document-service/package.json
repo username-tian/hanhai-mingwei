@@ -1,0 +1,36 @@
+{
+  "name": "document-service",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Standalone document service: content -> laid-out HTML pages -> headless-browser render -> PPTX / DOCX / PDF. Makes no model calls and no outbound network requests.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/index.js",
+    "pretest": "npm run build",
+    "test": "vitest run",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "bench": "npm run build && node scripts/bench.mjs",
+    "check:image": "sh scripts/check-image.sh"
+  },
+  "dependencies": {
+    "docx": "9.16.2",
+    "fflate": "0.8.4",
+    "parse5": "8.1.1",
+    "playwright-core": "1.66.0",
+    "pptxgenjs": "4.0.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "26.6.12",
+    "eslint": "10.17.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.75.0",
+    "vitest": "5.1.2"
+  }
+}

@@ -1,0 +1,61 @@
+import React, { createContext } from 'react';
+import './index.less';
+
+export const FlipFaceContext = createContext<'front' | 'back'>('front');
+
+type IProps = {
+  children: React.ReactNode;
+  isLoginPage: boolean;
+};
+const FlipCard3D = (props: IProps) => {
+  const { children, isLoginPage } = props;
+  const isFlipped = !isLoginPage;
+  const isBackfaceVisibilitySupported = () => {
+    return (
+      CSS.supports('backface-visibility', 'hidden') ||
+      CSS.supports('-webkit-backface-visibility', 'hidden') ||
+      CSS.supports('-moz-backface-visibility', 'hidden') ||
+      CSS.supports('-ms-backface-visibility', 'hidden')
+    );
+  };
+  return (
+    <>
+      {isBackfaceVisibilitySupported() && (
+        <div className="relative w-full h-full perspective-1000">
+          <div
+            className={`relative w-full h-full transition-transform transform-style-3d ${isFlipped ? 'rotate-y-180' : ''}`}
+          >
+            {/* Front Face */}
+            <div
+              className="absolute inset-0 flex items-center justify-center backface-hidden rotate-y-0"
+              {...(!isFlipped ? { 'data-testid': 'auth-card-active' } : {})}
+            >
+              <FlipFaceContext.Provider value="front">
+                {!isFlipped && children}
+              </FlipFaceContext.Provider>
+            </div>
+
+            {/* Back Face */}
+            <div
+              className="absolute inset-0 flex items-center justify-center backface-hidden rotate-y-180"
+              {...(isFlipped ? { 'data-testid': 'auth-card-active' } : {})}
+            >
+              <FlipFaceContext.Provider value="back">
+                {isFlipped && children}
+              </FlipFaceContext.Provider>
+            </div>
+          </div>
+        </div>
+      )}
+      {!isBackfaceVisibilitySupported() && (
+        <div data-testid="auth-card-active">
+          <FlipFaceContext.Provider value={isFlipped ? 'back' : 'front'}>
+            {children}
+          </FlipFaceContext.Provider>
+        </div>
+      )}
+    </>
+  );
+};
+
+export default FlipCard3D;

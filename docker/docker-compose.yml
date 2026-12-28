@@ -1,0 +1,104 @@
+include:
+  - ./docker-compose-base.yml
+# To ensure that the container processes the locally modified `service_conf.yaml.template` instead of the one included in its image, you need to mount the local `service_conf.yaml.template` to the container.
+services:
+
+  hanhai-mingwei-cpu:
+    depends_on:
+      mysql:
+        condition: service_healthy
+        required: false
+      opengauss:
+        condition: service_healthy
+        required: false
+    profiles:
+      - cpu
+    image: ${HANHAI_MINGWEI_IMAGE}
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+      nproc:
+        soft: 65535
+        hard: 65535
+    # Go API also serves POST /api/v1/mcp on 9380; the optional listener is separate.
+
+    command: []
+    ports:
+      - ${SVR_WEB_HTTP_PORT}:80
+      - ${SVR_WEB_HTTPS_PORT}:443
+      - ${SVR_HTTP_PORT}:9380
+      - ${ADMIN_SVR_HTTP_PORT}:9381
+      # - 127.0.0.1:${SVR_MCP_PORT}:${HANHAI_MINGWEI_MCP_PORT:-9382}
+    volumes:
+      - ./hanhai-mingwei-logs:/hanhai-mingwei/logs
+      # - ./nginx/hanhai-mingwei.conf:/etc/nginx/conf.d/hanhai-mingwei.conf
+      # - ./nginx/proxy.conf:/etc/nginx/proxy.conf
+      # - ./nginx/nginx.conf:/etc/nginx/nginx.conf
+      # v1.0.0 镜像使用其内置 entrypoint.sh 与 service_conf.yaml.template（与二进制配套）；
+      # 仓库 main 分支的这两个文件比镜像新，挂载会导致 hanhai_mingwei_server 参数不识别而崩溃循环
+      # - ./service_conf.yaml.template:/hanhai-mingwei/conf/service_conf.yaml.template
+      # - ./entrypoint.sh:/hanhai-mingwei/entrypoint.sh
+      # - ${HANHAI_MINGWEI_SSH_KNOWN_HOSTS:-${HOME}/.ssh/known_hosts}:${SSH_KNOWN_HOSTS:-/etc/hanhai-mingwei/ssh_known_hosts}:ro
+    env_file:
+      - .env
+      - path: ./${DOC_ENGINE:-elasticsearch}/compose.env
+        required: false
+    # Route the Go services' cache/queue backend to the separate Kvrocks service.
+    # The Python services use the Valkey `redis` service, which the Go deployment
+    # disables (see the `redis` profile override above). KVROCKS_HOST/KVROCKS_PORT
+    # are the IN-NETWORK coordinates the Go process uses to reach `kvrocks:6379`; the
+    # host-published port is KVROCKS_PORT (see docker-compose-base.yml), which CI
+    # offsets per job and keeps distinct from REDIS_PORT.
+    environment:
+      - KVROCKS_HOST=kvrocks
+      - KVROCKS_PORT=6379
+      # The document service of the `document` profile below, reached inside the
+      # network and authenticated with the token from .env. Without that profile
+      # the service is not running, and generating a document fails with an error.
+      - HANHAI_MINGWEI_DOCUMENT_SERVICE_URL=http://document-service:${DOCUMENT_SERVICE_PORT:-3000}
+      - HANHAI_MINGWEI_DOCUMENT_SERVICE_TOKEN=${DOCUMENT_SERVICE_TOKEN:-}
+    networks:
+      - hanhai-mingwei
+    restart: unless-stopped
+    # https://docs.docker.com/engine/daemon/prometheus/#create-a-prometheus-configuration
+    # If you use Docker Desktop, the --add-host flag is optional. This flag ensures that the host's internal IP is exposed to the Prometheus container.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # The document service: lays generated content out, renders it with a Chromium
+  # that is part of its image, and converts it to PPTX / DOCX / PDF. It makes no
+  # model calls and needs no network at run time. 瀚海明微 reaches it over the
+  # shared `hanhai-mingwei` network; its port is not published on the host.
+  #
+  # It is built from services/document-service and started by the `document`
+  # profile: add `document` to COMPOSE_PROFILES in .env, after setting
+  # DOCUMENT_SERVICE_TOKEN there. Without the token the service refuses to start
+  # (exit code 2) and 瀚海明微 cannot authenticate to it.
+  document-service:
+    profiles:
+      - document
+    build:
+      context: ../services/document-service
+    image: ${DOCUMENT_SERVICE_IMAGE:-document-service:0.1.0}
+    environment:
+      # The port 瀚海明微 is told about above.
+      - PORT=${DOCUMENT_SERVICE_PORT:-3000}
+      - HOST=0.0.0.0
+      - DOCUMENT_SERVICE_TOKEN=${DOCUMENT_SERVICE_TOKEN:-}
+      # Renders at the same time. Two fit in 2 GB; a 16 GB host takes one (README.md, "Deployment sizes").
+      - MAX_CONCURRENCY=${DOCUMENT_SERVICE_MAX_CONCURRENCY:-2}
+      # Docker's default profile does not allow the namespaces Chromium's sandbox
+      # is made of. See "Browser sandbox" in services/document-service/README.md.
+      - CHROMIUM_NO_SANDBOX=1
+    # It keeps nothing: browser profiles and job files live in the container's /tmp.
+    mem_limit: ${DOCUMENT_SERVICE_MEM_LIMIT:-2g}
+    pids_limit: 512
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - hanhai-mingwei
+    restart: unless-stopped
+

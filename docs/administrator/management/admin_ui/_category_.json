@@ -1,0 +1,11 @@
+{
+  "label": "Admin UI",
+  "position": 0,
+  "link": {
+    "type": "generated-index",
+    "description": "Manage 瀚海明微 in the Admin UI."
+  },
+  "customProps": {
+    "categoryIcon": "LucidePalette"
+  }
+}

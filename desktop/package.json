@@ -1,0 +1,14 @@
+{
+  "name": "hanhai-mingwei-desktop-shell",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Tauri shell that hosts the 瀚海明微 desktop app",
+  "scripts": {
+    "icons": "bash build.sh --icons",
+    "build": "bash build.sh",
+    "dev": "bash build.sh --dev"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

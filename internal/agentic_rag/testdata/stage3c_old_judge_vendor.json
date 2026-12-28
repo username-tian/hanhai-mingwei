@@ -1,0 +1,110 @@
+[
+  {
+    "name": "judge_env_root_url",
+    "vendor": [
+      {
+        "method": "POST",
+        "path": "/",
+        "authorization": "Bearer \u003credacted\u003e",
+        "header_names": [
+          "accept-encoding",
+          "authorization",
+          "content-length",
+          "content-type",
+          "user-agent"
+        ],
+        "body": {
+          "model": "test-decision",
+          "questions": {
+            "p0_t0": {
+              "criteria": null,
+              "instructions": "Is the provided evidence relevant to the question: Where is my order??\n\nEvidence:\nYour order ships tomorrow.",
+              "type": "noul"
+            },
+            "p1_t0": {
+              "criteria": null,
+              "instructions": "Is the provided evidence relevant to the question: Where is my order??\n\nEvidence:\nIt rains in April.",
+              "type": "noul"
+            }
+          },
+          "state": {
+            "passage": ""
+          }
+        }
+      }
+    ],
+    "observable": {}
+  },
+  {
+    "name": "judge_env_systemone_url",
+    "vendor": [
+      {
+        "method": "POST",
+        "path": "/systemone",
+        "authorization": "Bearer \u003credacted\u003e",
+        "header_names": [
+          "accept-encoding",
+          "authorization",
+          "content-length",
+          "content-type",
+          "user-agent"
+        ],
+        "body": {
+          "model": "test-decision",
+          "questions": {
+            "p0_t0": {
+              "criteria": null,
+              "instructions": "Is the provided evidence relevant to the question: Where is my order??\n\nEvidence:\nYour order ships tomorrow.",
+              "type": "noul"
+            },
+            "p1_t0": {
+              "criteria": null,
+              "instructions": "Is the provided evidence relevant to the question: Where is my order??\n\nEvidence:\nIt rains in April.",
+              "type": "noul"
+            }
+          },
+          "state": {
+            "passage": ""
+          }
+        }
+      }
+    ],
+    "observable": {}
+  },
+  {
+    "name": "judge_saved_model",
+    "vendor": [
+      {
+        "method": "POST",
+        "path": "/v1/systemone",
+        "authorization": "Bearer \u003credacted\u003e",
+        "header_names": [
+          "accept-encoding",
+          "authorization",
+          "content-length",
+          "content-type",
+          "user-agent"
+        ],
+        "body": {
+          "model": "judge-model",
+          "questions": {
+            "p0_t0": {
+              "criteria": null,
+              "instructions": "Is the provided evidence relevant to the question: Where is my order??\n\nEvidence:\nYour order ships tomorrow.",
+              "type": "noul"
+            },
+            "p1_t0": {
+              "criteria": null,
+              "instructions": "Is the provided evidence relevant to the question: Where is my order??\n\nEvidence:\nIt rains in April.",
+              "type": "noul"
+            }
+          },
+          "state": {
+            "passage": ""
+          }
+        }
+      }
+    ],
+    "observable": {}
+  }
+]
